@@ -1,134 +1,127 @@
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, View } from 'react-native';
-import { Slot, useRouter, useSegments } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { Session } from '@supabase/supabase-js';
+import { Stack, useRouter, useSegments } from 'expo-router';
 import { supabase } from '../lib/supabase';
+import { SKY_THEME } from '../constants/skyTheme';
+// (untuk `mobile/app/_layout.tsx`, gunakan `'../constants/skyTheme'`)
 
-type UserProfile = {
-  role: 'owner' | 'tenant' | null;
-  status: string | null;
-};
+type AppRole = 'owner' | 'tenant' | 'admin' | null;
+
+
 
 export default function RootLayout() {
   const router = useRouter();
   const segments = useSegments();
 
-  const [sessionChecked, setSessionChecked] = useState(false);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [loadingProfile, setLoadingProfile] = useState(false);
+  const [session, setSession] = useState<Session | null>(null);
+  const [role, setRole] = useState<AppRole>(null);
+  const [initializing, setInitializing] = useState(true);
+  const [roleLoading, setRoleLoading] = useState(false);
 
-  const loadProfile = async (userId: string) => {
-    setLoadingProfile(true);
-    try {
-      const { data, error } = await supabase
-        .from('users')
-        .select('role, status')
-        .eq('id', userId)
-        .maybeSingle();
+  const fetchUserRole = useCallback(async (userId: string) => {
+    setRoleLoading(true);
+    const { data, error } = await supabase
+      .from('users')
+      .select('role')
+      .eq('id', userId)
+      .maybeSingle();
 
-      if (error) {
-        console.warn('Gagal mengambil profil user:', error.message);
-        setProfile(null);
+    if (error) {
+      setRole('tenant');
+    } else {
+      const rawRole = data?.role;
+      if (rawRole === 'admin' || rawRole === 'owner' || rawRole === 'tenant') {
+        setRole(rawRole);
       } else {
-        setProfile((data as UserProfile) ?? null);
+        setRole('tenant');
       }
-    } finally {
-      setLoadingProfile(false);
     }
-  };
+    setRoleLoading(false);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
 
-    const initAuth = async () => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
+    supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;
-
-      const authed = Boolean(session);
-      setIsAuthenticated(authed);
-
-      if (session?.user) {
-        await loadProfile(session.user.id);
+      const currentSession = data.session ?? null;
+      setSession(currentSession);
+      if (currentSession?.user?.id) {
+        fetchUserRole(currentSession.user.id);
       } else {
-        setProfile(null);
+        setRole(null);
       }
-
-      if (mounted) {
-        setSessionChecked(true);
-      }
-    };
-
-    initAuth();
-
-    const { data: subscription } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      if (!mounted) return;
-
-      const authed = Boolean(session);
-      setIsAuthenticated(authed);
-
-      if (session?.user) {
-        await loadProfile(session.user.id);
-      } else {
-        setProfile(null);
-      }
-
-      if (mounted) {
-        setSessionChecked(true);
-      }
+      setInitializing(false);
     });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(
+      (_event, nextSession) => {
+        if (!mounted) return;
+        setSession(nextSession);
+        if (nextSession?.user?.id) {
+          fetchUserRole(nextSession.user.id);
+        } else {
+          setRole(null);
+        }
+      }
+    );
 
     return () => {
       mounted = false;
-      subscription.subscription.unsubscribe();
+      authListener.subscription.unsubscribe();
     };
-  }, []);
+  }, [fetchUserRole]);
 
   useEffect(() => {
-    if (!sessionChecked || loadingProfile) return;
+    if (initializing || roleLoading) return;
 
-    const currentGroup = segments[0];
+    const firstSegment = segments[0];
+    const inAuthGroup = firstSegment === '(auth)';
+    const inOwnerGroup = firstSegment === '(owner)';
+    const inTenantGroup = firstSegment === '(tenant)';
+    const inSuperadminGroup = firstSegment === '(superadmin)';
 
-    // 1. Belum login -> hanya boleh di index ('') atau grup '(auth)'
-    if (!isAuthenticated) {
-      if (currentGroup !== undefined && currentGroup !== '(auth)') {
-        router.replace('/' as never);
-      }
-      return;
-    }
-
-    // 2. Sudah login tapi role belum terisi -> arahkan ke login
-    if (!profile?.role) {
-      if (currentGroup !== '(auth)') {
+    if (!session) {
+      if (!inAuthGroup) {
         router.replace('/(auth)/login' as never);
       }
       return;
     }
 
-    // 3. Role OWNER
-    if (profile.role === 'owner') {
-      if (currentGroup !== '(owner)') {
-        router.replace('/(owner)' as never);
-      }
-      return;
+    if (role === 'admin' && !inSuperadminGroup) {
+      router.replace('/(superadmin)' as never);
+    } else if (role === 'owner' && !inOwnerGroup) {
+      router.replace('/(owner)' as never);
+    } else if (role === 'tenant' && !inTenantGroup) {
+      router.replace('/(tenant)' as never);
+    } else if (!inSuperadminGroup && !inOwnerGroup && !inTenantGroup && !inAuthGroup) {
+      const targetRoute =
+        role === 'admin'
+          ? '/(superadmin)'
+          : role === 'owner'
+            ? '/(owner)'
+            : '/(tenant)';
+      router.replace(targetRoute as never);
     }
+  }, [session, role, initializing, roleLoading, segments, router]);
 
-    // 4. Role TENANT
-    if (profile.role === 'tenant') {
-      if (currentGroup !== '(tenant)') {
-        router.replace('/(tenant)' as never);
-      }
-    }
-  }, [sessionChecked, loadingProfile, isAuthenticated, profile, segments, router]);
-
-  if (!sessionChecked || loadingProfile) {
+  if (initializing || (session && roleLoading && !role)) {
     return (
-      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-        <ActivityIndicator size="large" />
+      <View style={styles.loader}>
+        <ActivityIndicator size="large" color={SKY_THEME.primary} />
       </View>
     );
   }
 
-  return <Slot />;
+  return <Stack screenOptions={{ headerShown: false }} />;
 }
+
+const styles = StyleSheet.create({
+  loader: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: SKY_THEME.bgMid,
+  },
+});

@@ -1,10 +1,12 @@
-
-# Environment variables
+﻿node_modules/
+mobile/node_modules/
 .env
 .env.*
-!.env.example
-
-# Environment variables
-.env
-.env.*
-!.env.example
+mobile/.env
+mobile/.env.*
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+android/
+ios/
+.DS_Store
